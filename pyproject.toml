@@ -35,3 +35,6 @@ ai-cli-doctor = "ai_cli_quota_doctor:main"
 
 [tool.setuptools]
 py-modules = ["ai_cli_quota_doctor"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

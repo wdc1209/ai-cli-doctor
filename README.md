@@ -1,32 +1,41 @@
 # ai-cli-doctor
 
+[![Release](https://img.shields.io/github/v/release/wdc1209/ai-cli-doctor)](https://github.com/wdc1209/ai-cli-doctor/releases)
 [![CI](https://github.com/wdc1209/ai-cli-doctor/actions/workflows/ci.yml/badge.svg)](https://github.com/wdc1209/ai-cli-doctor/actions/workflows/ci.yml)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0%20(stdlib%20only)-success.svg)](./pyproject.toml)
 [![Offline Guarantee](https://img.shields.io/badge/network%20calls-0%20(AST--enforced)-brightgreen.svg)](./tests/test_ai_cli_quota_doctor.py)
 
-**Zero-dependency, 100% offline local telemetry & config auditor for Claude Code, OpenAI Codex, and Google Gemini CLI.**
+**Zero-dependency, 100% offline local telemetry and config auditor for Claude Code, OpenAI Codex, and Google Gemini CLI.**
 
-If your AI coding subscription or API quota suddenly started evaporating 2x-3x faster, this single-file Python stdlib script scans your local `.jsonl` logs and config files in ~1 second to pinpoint silent context bloat, mid-thread prompt-cache drops, and concurrent-terminal session deletion risks.
+If your AI coding subscription or API quota suddenly started evaporating 2x-3x faster, this single-file Python stdlib script scans your local `.jsonl` logs and config files in under 1 second to pinpoint silent context bloat, mid-thread prompt-cache drops, and concurrent-terminal session deletion risks.
+
+![Live 30-Day Audit Output and AST-Enforced Zero-Network Guarantee](./assets/workstation-receipt.jpg)
 
 ---
 
-## Quick Start (No Clone or Dependencies Needed)
+## Quick Start (Zero Clone, Zero Dependencies)
 
-### Option A: Run via `uvx` (isolated, zero permanent install)
+### 1. Instant one-liner (any macOS/Linux machine with Python 3.10+)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/wdc1209/ai-cli-doctor/v0.1.0/ai_cli_quota_doctor.py | python3 - --days 30
+```
+
+### 2. Download and inspect the single 509-line stdlib file first (recommended)
+
+```bash
+curl -fsSLO https://github.com/wdc1209/ai-cli-doctor/releases/download/v0.1.0/ai_cli_quota_doctor.py
+python3 ai_cli_quota_doctor.py --days 30
+```
+
+### 3. Run isolated via `uvx`
 
 ```bash
 uvx --from git+https://github.com/wdc1209/ai-cli-doctor ai-cli-doctor --days 30
 ```
 
-### Option B: Audit & run the single file directly
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/wdc1209/ai-cli-doctor/main/ai_cli_quota_doctor.py -o ai_cli_quota_doctor.py
-python3 ai_cli_quota_doctor.py --days 30
-```
-
-### Option C: Generate a redacted Markdown summary to paste into GitHub Issues
+### 4. Print a redacted Markdown table ready for GitHub bug reports
 
 ```bash
 python3 ai_cli_quota_doctor.py --days 30 --share
@@ -63,6 +72,8 @@ Running `ai-cli-doctor --days 30` on our daily multi-agent macOS workstation unc
  100% offline stdlib audit | zero network calls | github.com/wdc1209/ai-cli-doctor
 ```
 
+![3-CLI Telemetry Defect Overview](./assets/architecture-overview.jpg)
+
 ---
 
 ## What It Audits & Immediate Workarounds
@@ -81,7 +92,7 @@ Developers rightfully distrust tools that touch `~/.claude` or `~/.codex` direct
 
 1. **Zero external dependencies**: Uses only Python's standard library (`json`, `pathlib`, `argparse`, `statistics`, `re`, `datetime`).
 2. **AST-enforced zero network capability**: [`tests/test_ai_cli_quota_doctor.py`](./tests/test_ai_cli_quota_doctor.py) parses the script's Python AST in CI and fails if `urllib`, `http`, `socket`, `ssl`, `requests`, or any networking module is ever imported.
-3. **Strict read-only & redacted by default**: Never writes to your disk or modifies configs; session filenames and home paths are redacted automatically (`--share` / default output).
+3. **Strict read-only and redacted by default**: Never writes to your disk or modifies configs. Session filenames and home paths are redacted automatically in `--share` and default output.
 
 ---
 
@@ -102,7 +113,7 @@ usage: ai-cli-doctor [-h] [--days DAYS] [--max-files MAX_FILES] [--home HOME]
 
 ## Author
 
-Built and maintained by **Nethon Wang** — daily multi-agent production benchmarks, model weight anatomy, and AI CLI bug forensics on X at **[@nethonWang](https://x.com/nethonWang)**.
+Built and maintained by **Nethon Wang** ([@nethonWang](https://x.com/nethonWang)), sharing daily multi-agent production benchmarks, model weight anatomy, and AI CLI bug forensics.
 
 ## License
 
