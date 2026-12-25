@@ -1,0 +1,22 @@
+{
+  "name": "ai-cli-doctor",
+  "version": "0.2.0",
+  "description": "100% offline, zero-dependency quota drain, prompt-cache drop, USD waste, and static context-tax auditor for Claude Code, OpenAI Codex, and Google Gemini CLI.",
+  "author": {
+    "name": "Nethon Wang",
+    "url": "https://github.com/wdc1209"
+  },
+  "homepage": "https://github.com/wdc1209/ai-cli-doctor",
+  "repository": "https://github.com/wdc1209/ai-cli-doctor",
+  "license": "MIT",
+  "keywords": [
+    "claude-code",
+    "openai-codex",
+    "gemini-cli",
+    "prompt-caching",
+    "token-usage",
+    "context-engineering",
+    "diagnostics"
+  ],
+  "skills": "./skills/"
+}

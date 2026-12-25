@@ -24,7 +24,7 @@ import statistics
 import sys
 from typing import Any
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 BOLD = "\033[1m"
 DIM = "\033[2m"
@@ -432,7 +432,7 @@ def audit_static_context_tax(
     }
 
 
-def render_report(report: dict[str, Any], use_color: bool = True) -> str:
+def render_report(report: dict[str, Any], use_color: bool = True, show_cta: bool = True) -> str:
     lines: list[str] = []
     bar = "=" * 76
     lines.append(_c(bar, CYAN, use_color))
@@ -542,7 +542,21 @@ def render_report(report: dict[str, Any], use_color: bool = True) -> str:
         if st["status"] == "WARN":
             lines.append(f"    {_c('-> Fix:', YELLOW, use_color)} {st['fix']}")
 
+    any_warn = any(
+        report.get(k, {}).get("status") == "WARN"
+        for k in ("claude_code", "openai_codex", "gemini_cli", "static_context_tax")
+    )
     lines.append("\n" + _c("-" * 76, DIM, use_color))
+    if any_warn and show_cta:
+        lines.append(
+            _c(" Tip: ", CYAN + BOLD, use_color)
+            + "Run with --share to export a redacted Markdown receipt for GitHub bug threads."
+        )
+        lines.append(
+            _c(" Star: ", YELLOW + BOLD, use_color)
+            + "If this caught a quota leak, star https://github.com/wdc1209/ai-cli-doctor"
+        )
+        lines.append(_c("-" * 76, DIM, use_color))
     lines.append(
         _c(
             " 100% offline stdlib audit | zero network calls | github.com/wdc1209/ai-cli-doctor",
@@ -675,6 +689,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-redact", action="store_true", help="Show full local filenames instead of redacted names")
     parser.add_argument("--no-color", action="store_true", help="Disable ANSI colors")
     parser.add_argument(
+        "--quiet-cta",
+        action="store_true",
+        help="Suppress the --share / repository footer tip when WARN findings are present",
+    )
+    parser.add_argument(
         "--codex-rebill-rate-per-m",
         type=float,
         default=2.25,
@@ -720,7 +739,7 @@ def main(argv: list[str] | None = None) -> int:
         use_color = (not args.no_color) and sys.stdout.isatty()
         if os.environ.get("FORCE_COLOR") == "1":
             use_color = True
-        print(render_report(report, use_color=use_color))
+        print(render_report(report, use_color=use_color, show_cta=not args.quiet_cta))
 
     if args.strict_exit:
         any_warn = any(
