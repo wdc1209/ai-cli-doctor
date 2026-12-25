@@ -175,3 +175,21 @@ def test_static_context_tax_scanner(tmp_path: Path) -> None:
     assert st["instruction_tokens_per_turn"] == 5000
     assert st["per_turn_static_tokens"] == 11000
     assert st["projected_100_turn_tokens"] == 1100000
+
+
+def test_warn_cta_footer_and_plugin_manifest_integrity(tmp_path: Path) -> None:
+    repo_root = Path(doc.__file__).resolve().parent
+    plugin_manifest = json.loads((repo_root / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+    assert plugin_manifest["name"] == "ai-cli-doctor"
+    assert plugin_manifest["version"] == doc.__version__ == "0.2.0"
+    assert (repo_root / "SKILL.md").is_file()
+    assert (repo_root / "skills" / "ai-cli-doctor" / "SKILL.md").is_file()
+
+    gm_dir = tmp_path / ".gemini"
+    gm_dir.mkdir(parents=True)
+    (gm_dir / "settings.json").write_text("{}", encoding="utf-8")
+    report = doc.build_report(tmp_path)
+    with_cta = doc.render_report(report, use_color=False, show_cta=True)
+    without_cta = doc.render_report(report, use_color=False, show_cta=False)
+    assert "Run with --share to export a redacted Markdown receipt" in with_cta
+    assert "Run with --share to export a redacted Markdown receipt" not in without_cta
