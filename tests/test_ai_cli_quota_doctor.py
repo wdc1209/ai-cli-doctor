@@ -105,3 +105,34 @@ def test_detects_claude_bloat_codex_cache_drop_and_gemini_gc(tmp_path: Path, cap
     assert "240,000" in out
     assert "| **Gemini CLI** | `WARN` |" in out
     assert "secret-project-name" not in out
+
+
+def test_usd_waste_estimation_and_custom_rates(tmp_path: Path) -> None:
+    cx_file = tmp_path / ".codex" / "sessions" / "2026" / "12" / "rollout-cost-check-123456.jsonl"
+    cx_file.parent.mkdir(parents=True)
+    cx_lines = [
+        {
+            "payload": {
+                "info": {
+                    "total_token_usage": {"total_tokens": 200000},
+                    "last_token_usage": {"input_tokens": 200000, "cached_input_tokens": 200000},
+                }
+            }
+        },
+        {
+            "payload": {
+                "info": {
+                    "total_token_usage": {"total_tokens": 410000},
+                    "last_token_usage": {"input_tokens": 210000, "cached_input_tokens": 0},
+                }
+            }
+        },
+    ]
+    cx_file.write_text("\n".join(json.dumps(x) for x in cx_lines), encoding="utf-8")
+
+    report = doc.build_report(tmp_path, codex_rebill_rate_per_m=3.0)
+    assert report["openai_codex"]["total_dropped_cached_tokens"] == 200000
+    assert report["openai_codex"]["estimated_cold_rebill_usd"] == 0.6
+    assert report["estimated_total_api_waste_usd"] == 0.6
+    rendered = doc.render_report(report, use_color=False)
+    assert "Est. API waste: ~$0.60 USD" in rendered

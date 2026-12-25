@@ -71,7 +71,12 @@ def _iter_recent_files(root: Path, pattern: str, days: int, max_files: int = 150
     return [p for _, p in matched[:max_files]]
 
 
-def audit_claude_code(home: Path, days: int = 14, max_files: int = 150) -> dict[str, Any]:
+def audit_claude_code(
+    home: Path,
+    days: int = 14,
+    max_files: int = 150,
+    excess_rate_per_m: float = 0.60,
+) -> dict[str, Any]:
     proj_dir = home / ".claude" / "projects"
     files = _iter_recent_files(proj_dir, "*.jsonl", days=days, max_files=max_files)
     if not files:
@@ -147,6 +152,9 @@ def audit_claude_code(home: Path, days: int = 14, max_files: int = 150) -> dict[
     avg_tool_chars = int(round(statistics.mean(tool_result_lengths))) if tool_result_lengths else 0
     affected_vers = sorted((v for v in versions if _ver_tuple(v) >= (2, 1, 350)), key=_ver_tuple)
     bloat_ratio = round(avg_growth / 1516.0, 2) if avg_growth > 0 else 0.0
+    excess_tok_per_call = max(0, avg_growth - 1516)
+    estimated_excess_tokens = excess_tok_per_call * total_calls
+    estimated_excess_usd = round((estimated_excess_tokens / 1_000_000.0) * max(0.0, excess_rate_per_m), 2)
     status = "WARN" if (avg_growth >= 3500 or p90_tool_chars >= 4500 or affected_vers) else "OK"
 
     return {
@@ -158,6 +166,9 @@ def audit_claude_code(home: Path, days: int = 14, max_files: int = 150) -> dict[
         "affected_versions": affected_vers,
         "avg_context_growth_tok_per_call": avg_growth,
         "bloat_vs_healthy_baseline": bloat_ratio,
+        "estimated_excess_tokens": estimated_excess_tokens,
+        "excess_rate_usd_per_m": round(max(0.0, excess_rate_per_m), 4),
+        "estimated_excess_usd": estimated_excess_usd,
         "avg_tool_output_chars": avg_tool_chars,
         "p90_tool_output_chars": p90_tool_chars,
         "mid_thread_cache_zero_events": cache_miss_spikes,
@@ -170,6 +181,7 @@ def audit_openai_codex(
     days: int = 14,
     max_files: int = 150,
     redact: bool = True,
+    rebill_rate_per_m: float = 2.25,
 ) -> dict[str, Any]:
     codex_dir = home / ".codex"
     files = _iter_recent_files(codex_dir / "sessions", "*.jsonl", days=days, max_files=max_files)
@@ -243,6 +255,9 @@ def audit_openai_codex(
         except OSError:
             continue
 
+    estimated_cold_rebill_usd = round(
+        (total_dropped_cached_tokens / 1_000_000.0) * max(0.0, rebill_rate_per_m), 2
+    )
     status = "WARN" if cache_drop_events > 0 else "OK"
     return {
         "detected": True,
@@ -252,6 +267,8 @@ def audit_openai_codex(
         "mid_thread_cache_drops": cache_drop_events,
         "worst_single_cache_drop_tokens": worst_drop_tokens,
         "total_dropped_cached_tokens": total_dropped_cached_tokens,
+        "rebill_rate_usd_per_m": round(max(0.0, rebill_rate_per_m), 4),
+        "estimated_cold_rebill_usd": estimated_cold_rebill_usd,
         "sample_affected_logs": affected_files[:3],
         "fix": "Rotate to a fresh session immediately when cached_input_tokens drops near 0 on >150K threads (openai/codex #68137 & #67942).",
     }
@@ -329,8 +346,13 @@ def render_report(report: dict[str, Any], use_color: bool = True) -> str:
         lines.append(f"    Versions seen : {', '.join(cc['versions_seen']) or 'unknown'}")
         ratio_str = f" ({cc['bloat_vs_healthy_baseline']}x vs v2.1.348 baseline)" if cc.get("bloat_vs_healthy_baseline") else ""
         growth_str = f"{cc['avg_context_growth_tok_per_call']:,} tok/call"
+        waste_cc = (
+            f" | ~${cc['estimated_excess_usd']:,.2f} est. excess burn"
+            if cc.get("estimated_excess_usd", 0) > 0
+            else ""
+        )
         lines.append(
-            f"    Context burn  : {_c(growth_str, BOLD, use_color)}{ratio_str}"
+            f"    Context burn  : {_c(growth_str, BOLD, use_color)}{ratio_str}{waste_cc}"
         )
         lines.append(
             f"    Tool payloads : avg {cc['avg_tool_output_chars']:,} chars | P90 {cc['p90_tool_output_chars']:,} chars"
@@ -356,6 +378,12 @@ def render_report(report: dict[str, Any], use_color: bool = True) -> str:
             f"    Cache drops   : {_c(drops_str, BOLD, use_color)}"
             f"  (worst drop: {cx['worst_single_cache_drop_tokens']:,} tok | cumulative dropped: {cx['total_dropped_cached_tokens']:,} tok)"
         )
+        if cx.get("total_dropped_cached_tokens", 0) > 0:
+            rebill_str = f"~${cx['estimated_cold_rebill_usd']:,.2f} USD"
+            lines.append(
+                f"    Est. API waste: {_c(rebill_str, RED + BOLD, use_color)}"
+                f" cold re-bill delta (@ ${cx['rebill_rate_usd_per_m']:.2f}/1M dropped cached tok)"
+            )
         if cx["sample_affected_logs"]:
             lines.append(f"    Flagged logs  : {', '.join(cx['sample_affected_logs'])}")
         if cx["status"] == "WARN":
@@ -403,9 +431,14 @@ def render_share_markdown(report: dict[str, Any]) -> str:
     ]
     cc = report["claude_code"]
     if cc.get("detected"):
+        cc_cost_note = (
+            f", ~`${cc['estimated_excess_usd']:,.2f}` est. excess burn"
+            if cc.get("estimated_excess_usd", 0) > 0
+            else ""
+        )
         finding = (
             f"`{cc['avg_context_growth_tok_per_call']:,}` tok/call avg growth "
-            f"(`{cc['bloat_vs_healthy_baseline']}x` vs v2.1.348), P90 tool output `{cc['p90_tool_output_chars']:,}` chars"
+            f"(`{cc['bloat_vs_healthy_baseline']}x` vs v2.1.348), P90 tool output `{cc['p90_tool_output_chars']:,}` chars{cc_cost_note}"
         )
         rows.append(f"| **Claude Code** | `{cc['status']}` | {cc['api_calls_measured']:,} | {finding} |")
     else:
@@ -413,10 +446,15 @@ def render_share_markdown(report: dict[str, Any]) -> str:
 
     cx = report["openai_codex"]
     if cx.get("detected"):
+        cx_cost_note = (
+            f", ~`${cx['estimated_cold_rebill_usd']:,.2f}` est. cold re-bill waste"
+            if cx.get("estimated_cold_rebill_usd", 0) > 0
+            else ""
+        )
         finding = (
             f"`{cx['mid_thread_cache_drops']:,}` mid-thread cache drops; "
             f"worst single drop `{cx['worst_single_cache_drop_tokens']:,}` tok "
-            f"(`{cx['total_dropped_cached_tokens']:,}` tok cumulative cold re-bill)"
+            f"(`{cx['total_dropped_cached_tokens']:,}` tok cumulative cold re-bill{cx_cost_note})"
         )
         rows.append(f"| **OpenAI Codex** | `{cx['status']}` | {cx['usage_turns_measured']:,} | {finding} |")
     else:
@@ -443,14 +481,30 @@ def build_report(
     days: int = 14,
     max_files: int = 150,
     redact: bool = True,
+    codex_rebill_rate_per_m: float = 2.25,
+    claude_excess_rate_per_m: float = 0.60,
 ) -> dict[str, Any]:
+    cc = audit_claude_code(home, days=days, max_files=max_files, excess_rate_per_m=claude_excess_rate_per_m)
+    cx = audit_openai_codex(
+        home,
+        days=days,
+        max_files=max_files,
+        redact=redact,
+        rebill_rate_per_m=codex_rebill_rate_per_m,
+    )
+    gm = audit_gemini_cli(home, redact=redact)
+    total_est_waste_usd = round(
+        float(cc.get("estimated_excess_usd") or 0.0) + float(cx.get("estimated_cold_rebill_usd") or 0.0),
+        2,
+    )
     return {
         "version": __version__,
         "audited_at": datetime.now(timezone.utc).isoformat(),
         "window_days": days,
-        "claude_code": audit_claude_code(home, days=days, max_files=max_files),
-        "openai_codex": audit_openai_codex(home, days=days, max_files=max_files, redact=redact),
-        "gemini_cli": audit_gemini_cli(home, redact=redact),
+        "estimated_total_api_waste_usd": total_est_waste_usd,
+        "claude_code": cc,
+        "openai_codex": cx,
+        "gemini_cli": gm,
     }
 
 
@@ -471,6 +525,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-redact", action="store_true", help="Show full local filenames instead of redacted names")
     parser.add_argument("--no-color", action="store_true", help="Disable ANSI colors")
     parser.add_argument(
+        "--codex-rebill-rate-per-m",
+        type=float,
+        default=2.25,
+        help="Net USD cost per 1M dropped Codex cached input tokens (default: 2.25)",
+    )
+    parser.add_argument(
+        "--claude-excess-rate-per-m",
+        type=float,
+        default=0.60,
+        help="Blended USD cost per 1M excess Claude Code context tokens above v2.1.348 baseline (default: 0.60)",
+    )
+    parser.add_argument(
         "--strict-exit",
         action="store_true",
         help="Exit with code 2 when any WARN status is detected (useful for local shell hooks)",
@@ -484,6 +550,8 @@ def main(argv: list[str] | None = None) -> int:
         days=max(1, args.days),
         max_files=max(1, args.max_files),
         redact=not args.no_redact,
+        codex_rebill_rate_per_m=args.codex_rebill_rate_per_m,
+        claude_excess_rate_per_m=args.claude_excess_rate_per_m,
     )
 
     if args.json:
