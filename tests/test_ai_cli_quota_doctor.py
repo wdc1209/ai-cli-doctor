@@ -136,3 +136,42 @@ def test_usd_waste_estimation_and_custom_rates(tmp_path: Path) -> None:
     assert report["estimated_total_api_waste_usd"] == 0.6
     rendered = doc.render_report(report, use_color=False)
     assert "Est. API waste: ~$0.60 USD" in rendered
+
+
+def test_static_context_tax_scanner(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    ws = tmp_path / "workspace"
+    (home / ".claude").mkdir(parents=True)
+    (home / ".codex").mkdir(parents=True)
+    ws.mkdir(parents=True)
+
+    # 12,000 bytes (~3,000 tok) global CLAUDE.md + 8,000 bytes (~2,000 tok) workspace AGENTS.md
+    (home / ".claude" / "CLAUDE.md").write_text("a" * 12000, encoding="utf-8")
+    (ws / "AGENTS.md").write_text("b" * 8000, encoding="utf-8")
+
+    # 2 Claude MCP servers (1 disabled) + 3 Codex TOML MCP servers = 4 active servers (~4,800 tok)
+    (home / ".claude.json").write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "github": {"command": "npx"},
+                    "postgres": {"command": "npx"},
+                    "old": {"command": "npx", "disabled": True},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    (home / ".codex" / "config.toml").write_text(
+        "[mcp_servers.playwright]\ncommand = 'npx'\n\n[mcp_servers.filesystem]\ncommand = 'npx'\n\n[mcp_servers.linear]\ncommand = 'npx'\n",
+        encoding="utf-8",
+    )
+
+    report = doc.build_report(home, workspace=ws)
+    st = report["static_context_tax"]
+    assert st["detected"] is True
+    assert st["status"] == "WARN"
+    assert st["total_mcp_servers"] == 5
+    assert st["instruction_tokens_per_turn"] == 5000
+    assert st["per_turn_static_tokens"] == 11000
+    assert st["projected_100_turn_tokens"] == 1100000

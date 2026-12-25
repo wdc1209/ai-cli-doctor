@@ -321,6 +321,117 @@ def audit_gemini_cli(home: Path, redact: bool = True) -> dict[str, Any]:
     }
 
 
+def _count_enabled_json_mcp(path: Path) -> int:
+    if not path.is_file():
+        return 0
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return 0
+    servers = data.get("mcpServers") if isinstance(data, dict) else None
+    if not isinstance(servers, dict):
+        return 0
+    count = 0
+    for cfg in servers.values():
+        if isinstance(cfg, dict) and cfg.get("disabled") is True:
+            continue
+        count += 1
+    return count
+
+
+def _count_codex_toml_mcp(path: Path) -> int:
+    if not path.is_file():
+        return 0
+    try:
+        raw = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return 0
+    seen: set[str] = set()
+    for line in raw.splitlines():
+        m = re.match(r"^\s*\[mcp_servers\.([A-Za-z0-9_.-]+)\s*\]", line)
+        if m:
+            name = m.group(1).split(".")[0]
+            if name:
+                seen.add(name)
+    return len(seen)
+
+
+def audit_static_context_tax(
+    home: Path,
+    workspace: Path | None = None,
+    redact: bool = True,
+    tokens_per_mcp_server: int = 1200,
+) -> dict[str, Any]:
+    candidates: list[tuple[str, Path]] = [
+        ("~/.claude/CLAUDE.md", home / ".claude" / "CLAUDE.md"),
+        ("~/.codex/AGENTS.md", home / ".codex" / "AGENTS.md"),
+        ("~/.gemini/GEMINI.md", home / ".gemini" / "GEMINI.md"),
+    ]
+    if workspace is not None and workspace.is_dir():
+        for fname in ("CLAUDE.md", "AGENTS.md", "GEMINI.md", ".cursorrules"):
+            wp = workspace / fname
+            label = f"./{fname}" if redact else str(wp)
+            candidates.append((label, wp))
+
+    seen_resolved: set[Path] = set()
+    instruction_files: list[dict[str, Any]] = []
+    instruction_bytes = 0
+    instruction_tokens = 0
+
+    for label, fp in candidates:
+        try:
+            if not fp.is_file():
+                continue
+            resolved = fp.resolve()
+            if resolved in seen_resolved:
+                continue
+            seen_resolved.add(resolved)
+            size = fp.stat().st_size
+        except OSError:
+            continue
+        if size <= 0:
+            continue
+        est_tok = max(1, int(round(size / 4.0)))
+        instruction_bytes += size
+        instruction_tokens += est_tok
+        instruction_files.append(
+            {
+                "path": label if redact else str(fp),
+                "bytes": size,
+                "estimated_tokens": est_tok,
+            }
+        )
+
+    mcp_breakdown = {
+        "claude_code": _count_enabled_json_mcp(home / ".claude.json"),
+        "openai_codex": _count_codex_toml_mcp(home / ".codex" / "config.toml"),
+        "gemini_cli": _count_enabled_json_mcp(home / ".gemini" / "settings.json"),
+    }
+    total_mcp_servers = sum(mcp_breakdown.values())
+    mcp_schema_tokens = total_mcp_servers * max(0, tokens_per_mcp_server)
+    per_turn_tokens = instruction_tokens + mcp_schema_tokens
+    projected_100_turn_tokens = per_turn_tokens * 100
+
+    detected = bool(instruction_files or total_mcp_servers > 0)
+    if not detected:
+        return {"detected": False}
+
+    status = "WARN" if per_turn_tokens >= 8000 else "OK"
+    return {
+        "detected": True,
+        "status": status,
+        "instruction_files": instruction_files,
+        "instruction_bytes": instruction_bytes,
+        "instruction_tokens_per_turn": instruction_tokens,
+        "mcp_servers_by_cli": mcp_breakdown,
+        "total_mcp_servers": total_mcp_servers,
+        "estimated_mcp_schema_tokens_per_turn": mcp_schema_tokens,
+        "per_turn_static_tokens": per_turn_tokens,
+        "projected_100_turn_tokens": projected_100_turn_tokens,
+        "fix": "Prune idle global MCP servers and trim CLAUDE.md/AGENTS.md/GEMINI.md under 8,000 combined static tok/turn.",
+    }
+
+
 def render_report(report: dict[str, Any], use_color: bool = True) -> str:
     lines: list[str] = []
     bar = "=" * 76
@@ -410,6 +521,27 @@ def render_report(report: dict[str, Any], use_color: bool = True) -> str:
                 lines.append(f"    {_c('! Risk:', RED, use_color)} {r}")
             lines.append(f"    {_c('-> Fix:', YELLOW, use_color)} {gm['fix']}")
 
+    st = report.get("static_context_tax", {})
+    if not st.get("detected"):
+        lines.append(f"\n[4] Static Tax    : {_c('NONE DETECTED', DIM, use_color)} (no instruction files or MCP servers)")
+    else:
+        badge = (
+            _c("[WARN] HIGH OVERHEAD", YELLOW + BOLD, use_color)
+            if st["status"] == "WARN"
+            else _c("[OK] LEAN", GREEN + BOLD, use_color)
+        )
+        per_turn_str = f"{st['per_turn_static_tokens']:,} tok/turn"
+        lines.append(
+            f"\n[4] Static Tax    : {badge}  ({_c(per_turn_str, BOLD, use_color)}"
+            f" -> {st['projected_100_turn_tokens']:,} tok per 100-turn session)"
+        )
+        lines.append(
+            f"    Breakdown     : {len(st['instruction_files'])} instruction file(s) ({st['instruction_tokens_per_turn']:,} tok)"
+            f" | {st['total_mcp_servers']} configured MCP server(s) (~{st['estimated_mcp_schema_tokens_per_turn']:,} schema tok)"
+        )
+        if st["status"] == "WARN":
+            lines.append(f"    {_c('-> Fix:', YELLOW, use_color)} {st['fix']}")
+
     lines.append("\n" + _c("-" * 76, DIM, use_color))
     lines.append(
         _c(
@@ -471,6 +603,15 @@ def render_share_markdown(report: dict[str, Any]) -> str:
     else:
         rows.append("| **Gemini CLI** | `N/A` | - | Not installed locally |")
 
+    st = report.get("static_context_tax", {})
+    if st.get("detected"):
+        st_finding = (
+            f"`{st['per_turn_static_tokens']:,}` static tok/turn "
+            f"(`{len(st['instruction_files'])}` prompt files + `{st['total_mcp_servers']}` MCP servers -> "
+            f"`{st['projected_100_turn_tokens']:,}` tok / 100 turns)"
+        )
+        rows.append(f"| **Static Context Tax** | `{st['status']}` | per-turn | {st_finding} |")
+
     rows.append("")
     rows.append("_Audited 100% offline with [ai-cli-doctor](https://github.com/wdc1209/ai-cli-doctor) (zero-dependency Python stdlib)_")
     return "\n".join(rows)
@@ -483,6 +624,7 @@ def build_report(
     redact: bool = True,
     codex_rebill_rate_per_m: float = 2.25,
     claude_excess_rate_per_m: float = 0.60,
+    workspace: Path | None = None,
 ) -> dict[str, Any]:
     cc = audit_claude_code(home, days=days, max_files=max_files, excess_rate_per_m=claude_excess_rate_per_m)
     cx = audit_openai_codex(
@@ -493,6 +635,7 @@ def build_report(
         rebill_rate_per_m=codex_rebill_rate_per_m,
     )
     gm = audit_gemini_cli(home, redact=redact)
+    st = audit_static_context_tax(home, workspace=workspace, redact=redact)
     total_est_waste_usd = round(
         float(cc.get("estimated_excess_usd") or 0.0) + float(cx.get("estimated_cold_rebill_usd") or 0.0),
         2,
@@ -505,6 +648,7 @@ def build_report(
         "claude_code": cc,
         "openai_codex": cx,
         "gemini_cli": gm,
+        "static_context_tax": st,
     }
 
 
@@ -516,6 +660,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--days", type=int, default=14, help="Lookback window in days (default: 14)")
     parser.add_argument("--max-files", type=int, default=150, help="Max recent session files per tool (default: 150)")
     parser.add_argument("--home", type=str, default="", help="Override HOME directory path")
+    parser.add_argument(
+        "--workspace",
+        type=str,
+        default="",
+        help="Workspace directory to scan for CLAUDE.md/AGENTS.md/GEMINI.md (defaults to cwd unless --home is overridden)",
+    )
     parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
     parser.add_argument(
         "--share",
@@ -545,6 +695,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     home = Path(args.home).expanduser() if args.home else Path.home()
+    if args.workspace:
+        workspace: Path | None = Path(args.workspace).expanduser()
+    elif not args.home:
+        workspace = Path.cwd()
+    else:
+        workspace = None
+
     report = build_report(
         home=home,
         days=max(1, args.days),
@@ -552,6 +709,7 @@ def main(argv: list[str] | None = None) -> int:
         redact=not args.no_redact,
         codex_rebill_rate_per_m=args.codex_rebill_rate_per_m,
         claude_excess_rate_per_m=args.claude_excess_rate_per_m,
+        workspace=workspace,
     )
 
     if args.json:
@@ -566,8 +724,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.strict_exit:
         any_warn = any(
-            report[k].get("status") == "WARN"
-            for k in ("claude_code", "openai_codex", "gemini_cli")
+            report.get(k, {}).get("status") == "WARN"
+            for k in ("claude_code", "openai_codex", "gemini_cli", "static_context_tax")
         )
         return 2 if any_warn else 0
     return 0
